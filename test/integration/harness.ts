@@ -66,10 +66,15 @@ export function run(command: string, ...args: unknown[]): Thenable<unknown> {
 	return vscode.commands.executeCommand(`changelist.${command}`, ...args)
 }
 
-/** Makes a repository in the workspace folder with these files committed, and opens it in the Git extension. */
-export async function repository(files: Record<string, string>): Promise<TestRepository> {
-	const root = path.join(workspaceFolder(), `repo${++repositoryCount}`)
-	mkdirSync(root)
+/**
+ * Makes a repository with these files committed, and opens it in the Git extension. It's a new folder
+ * in the workspace folder, or `root`, like a multi-repo's part inside another repository's folder.
+ */
+export async function repository(
+	files: Record<string, string>,
+	root = path.join(workspaceFolder(), `repo${++repositoryCount}`),
+): Promise<TestRepository> {
+	mkdirSync(root, { recursive: true })
 	git(root, 'init', '-q')
 
 	for (const [file, text] of Object.entries(files)) {
@@ -80,12 +85,7 @@ export async function repository(files: Record<string, string>): Promise<TestRep
 	git(root, 'add', '-A')
 	git(root, 'commit', '-q', '-m', 'Initial commit')
 
-	const repo = await (await gitAPI()).openRepository(vscode.Uri.file(root))
-
-	if (!repo) throw new Error(`The Git extension didn't open ${root}`)
-
-	await waitFor(`${root} to have a HEAD`, () => repo.state.HEAD?.commit)
-	return new TestRepository(root, repo)
+	return openRepository(root)
 }
 
 /** The lines of a file numbered 1 to `count`, with some of them replaced: `{ 3: 'three' }` is `three` on line 3. */
@@ -94,16 +94,35 @@ export function numbered(replaced: Record<number, string>, count = 30): string {
 }
 
 /** Waits until `get` returns something, and returns it. Fails after a while, saying what it waited for. */
-export async function waitFor<T>(what: string, get: () => T | undefined | null): Promise<T> {
+export function waitFor<T>(what: string, get: () => T | undefined | null): Promise<T> {
+	return waitForAsync(what, async () => get())
+}
+
+/** Like waitFor, for a `get` that has to wait itself, like a command. */
+export async function waitForAsync<T>(what: string, get: () => Thenable<T | undefined | null>): Promise<T> {
 	const end = Date.now() + TIMEOUT_MS
 
 	while (Date.now() < end) {
-		const value = get()
+		const value = await get()
 		if (value !== undefined && value !== null) return value
 		await setTimeout(100)
 	}
 
 	throw new Error(`Timed out waiting for ${what}`)
+}
+
+/**
+ * Adds folders to the test window's workspace after the ones it has, and waits until VS Code has.
+ * Returns what takes them out again.
+ */
+export async function addWorkspaceFolders(folders: readonly string[]): Promise<() => Promise<void>> {
+	const start = vscode.workspace.workspaceFolders?.length ?? 0
+
+	await changeWorkspaceFolders(() =>
+		vscode.workspace.updateWorkspaceFolders(start, 0, ...folders.map(folder => ({ uri: vscode.Uri.file(folder) }))),
+	)
+
+	return () => changeWorkspaceFolders(() => vscode.workspace.updateWorkspaceFolders(start, folders.length))
 }
 
 /** A repository a test made, with Git's view of it. */
@@ -155,6 +174,23 @@ export class TestRepository {
 		}
 
 		await this.settle()
+	}
+
+	/** Adds a worktree in `folder`, on a new branch named after it, and opens it once Git knows whose it is. */
+	async addWorktree(folder: string): Promise<TestRepository> {
+		this.git('worktree', 'add', '-q', '-b', path.basename(folder), folder)
+		const worktree = await openRepository(folder)
+
+		await waitFor(`${folder} to know its repository`, () => worktree.repository.state.worktrees?.find(w => w.main))
+		return worktree
+	}
+
+	/** Adds another repository as a submodule in `folder`, commits it, and opens it in the Git extension. */
+	async addSubmodule(source: TestRepository, folder: string): Promise<TestRepository> {
+		// Git only clones a submodule from a folder on this machine when it's told it may.
+		this.git('-c', 'protocol.file.allow=always', 'submodule', 'add', source.root, folder)
+		this.git('commit', '-q', '-m', `Add ${folder}`)
+		return openRepository(path.join(this.root, folder))
 	}
 
 	/** The context a row's right-click menu gives a command: the repository's row, a group's, a folder's or a file's. */
@@ -274,6 +310,30 @@ function workspaceFolder(): string {
 /** Runs git in a folder and returns its output, trimmed. The identity and settings come from scripts/integration.ts. */
 function git(cwd: string, ...args: string[]): string {
 	return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+}
+
+/** Opens a folder's repository in the Git extension, once Git knows its HEAD. */
+async function openRepository(root: string): Promise<TestRepository> {
+	const repo = await (await gitAPI()).openRepository(vscode.Uri.file(root))
+
+	if (!repo) throw new Error(`The Git extension didn't open ${root}`)
+
+	await waitFor(`${root} to have a HEAD`, () => repo.state.HEAD?.commit)
+	return new TestRepository(root, repo)
+}
+
+/** Changes the workspace's folders, and waits for VS Code to say it has. */
+async function changeWorkspaceFolders(change: () => boolean): Promise<void> {
+	const changed = new Promise<void>(resolve => {
+		const listener = vscode.workspace.onDidChangeWorkspaceFolders(() => {
+			listener.dispose()
+			resolve()
+		})
+	})
+
+	if (!change()) throw new Error("VS Code didn't change the workspace's folders")
+
+	await changed
 }
 
 /** The Git extension's API. */

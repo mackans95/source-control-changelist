@@ -119,6 +119,16 @@ export class ChangelistWebviewProvider implements vscode.WebviewViewProvider, vs
 		return selectedTargets(this.selection, target)
 	}
 
+	/** The last update the page was sent, for the integration tests. */
+	sentUpdate(): ExtensionMessage | undefined {
+		return this.lastUpdate === undefined ? undefined : (JSON.parse(this.lastUpdate) as ExtensionMessage)
+	}
+
+	/** Handles a message as if the page had sent it, for the integration tests. */
+	receive(message: WebviewMessage): Promise<void> {
+		return this.onDidReceiveMessage(message)
+	}
+
 	/** Stops listening to the repositories, the settings and the view. */
 	dispose(): void {
 		clearTimeout(this.updateTimer)

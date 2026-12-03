@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, test } from 'node:test'
 import { onBranch, repository, submodule, worktree } from './fakes.ts'
 import {
 	applyOrder,
 	byName,
 	folderIndex,
+	mainRepository,
 	mainRepositoryPath,
 	moveInOrder,
 	parentRepository,
@@ -27,6 +31,23 @@ describe('mainRepositoryPath, folderIndex and sortRepositories', () => {
 	test('knows the repository a worktree belongs to', () => {
 		assert.equal(mainRepositoryPath(worktree('/code/feature-x', '/code/api')), '/code/api')
 		assert.equal(mainRepositoryPath(onBranch(undefined, '/code/api')), undefined)
+	})
+	test('finds the repository a worktree belongs to when its folder was opened through a link', () => {
+		// Git lists the worktree's repository by its real path, like /private/var for macOS's /var.
+		const folder = realpathSync(mkdtempSync(join(tmpdir(), 'main-')))
+		const link = `${folder}-link`
+
+		try {
+			mkdirSync(join(folder, 'api'))
+			symlinkSync(folder, link)
+			const api = onBranch(undefined, join(link, 'api'))
+			const featureX = worktree(join(link, 'feature-x'), join(folder, 'api'))
+
+			assert.equal(mainRepository(featureX, [api, featureX]), api)
+		} finally {
+			rmSync(link, { force: true })
+			rmSync(folder, { recursive: true, force: true })
+		}
 	})
 	test('puts each worktree right after its repository', () => {
 		const sorted = sortRepositories([

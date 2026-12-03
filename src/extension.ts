@@ -1,6 +1,7 @@
 // Starts the extension once the Git extension is ready: makes the services, the view and the commands.
 import * as vscode from 'vscode'
 import { registerCommands } from './commands/index.ts'
+import { registerTestCommands } from './commands/test.ts'
 import { ChangelistStore } from './state/changelistStore.ts'
 import { DefaultBranches } from './state/defaultBranches.ts'
 import { HunkTracker } from './state/hunkTracker.ts' // after DefaultBranches
@@ -53,6 +54,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 		new ActiveChangelistStatus(services),
 		vscode.workspace.registerTextDocumentContentProvider(PART_SCHEME, documents),
 		...registerCommands(services, provider),
+		// What the integration tests read the view's rows with, and drag repositories with.
+		...(context.extensionMode === vscode.ExtensionMode.Test ? registerTestCommands(provider) : []),
 	)
 }
 

@@ -1,7 +1,7 @@
 // Runs the integration tests (test/integration/) in a VS Code window: bundles them next to the built
 // extension, and starts the VS Code that @vscode/test-electron downloads to .vscode-test/, with its own
-// settings, an empty folder for the tests' repositories, and a Git identity of its own. Prints the
-// tests' results, and writes all of VS Code's output to out/integration.log.
+// settings, an empty folder for the tests' repositories opened as a workspace, and a Git identity of
+// its own. Prints the tests' results, and writes all of VS Code's output to out/integration.log.
 // `npm run test:integration` builds the extension first.
 import { runTests } from '@vscode/test-electron'
 import * as esbuild from 'esbuild'
@@ -34,8 +34,12 @@ await esbuild.build({
 const root = mkdtempSync(join(tmpdir(), 'cl-'))
 const userData = join(root, 'data')
 const workspace = join(root, 'repos')
+const workspaceFile = join(root, 'tests.code-workspace')
 const gitConfig = join(root, 'gitconfig')
 mkdirSync(workspace)
+// Opened as a workspace with the one folder, so a test can add folders. Adding one to a window with
+// only a folder open makes it a workspace, which restarts the extensions and ends the tests.
+writeFileSync(workspaceFile, JSON.stringify({ folders: [{ path: 'repos' }] }))
 // Git's settings for the tests' repositories and the Git extension, instead of yours.
 writeFileSync(
 	gitConfig,
@@ -56,7 +60,7 @@ try {
 		extensionDevelopmentPath: extension,
 		extensionTestsPath: bundle,
 		extensionTestsEnv: { GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: '1' },
-		launchArgs: [workspace, `--user-data-dir=${userData}`, '--disable-extensions'],
+		launchArgs: [workspaceFile, `--user-data-dir=${userData}`, '--disable-extensions'],
 		stdout: output,
 		stderr: output,
 	})

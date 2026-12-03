@@ -1,5 +1,6 @@
 // Repositories' names, the repository a worktree belongs to, the one a repository is listed under,
 // and the order the view lists them in.
+import { realpathSync } from 'fs'
 import * as path from 'path'
 import type { Repository } from '../types/git.ts'
 
@@ -18,7 +19,7 @@ export function sortRepositories(
 	const byFolder = (a: Repository, b: Repository) => folderIndex(a, folders) - folderIndex(b, folders) || byName(a, b)
 	const under = (parent: Repository | undefined) => repositories.filter(r => parents.get(r) === parent)
 
-	// It's worktrees come first, since they're the same repository, and then the repositories inside it.
+	// Its worktrees come first, since they're the same repository, and then the repositories inside it.
 	const withRowsUnder = (repository: Repository): Repository[] => {
 		const below = under(repository)
 		const worktrees = below.filter(r => r.kind === 'worktree').sort(byName)
@@ -72,7 +73,15 @@ export function parentRepository(
 /** For a worktree, the repository it belongs to, when that one is open too. */
 export function mainRepository(repository: Repository, repositories: readonly Repository[]): Repository | undefined {
 	const mainPath = mainRepositoryPath(repository)
-	return mainPath === undefined ? undefined : repositories.find(r => r.rootUri.fsPath === mainPath)
+
+	if (mainPath === undefined) return undefined
+
+	// Git lists worktrees by their real path, but the Git extension keeps a repository's path as it was
+	// opened, which can go through a link, like macOS's /var to /private/var.
+	const exact = repositories.find(r => r.rootUri.fsPath === mainPath)
+	const real = realPath(mainPath)
+
+	return exact ?? repositories.find(r => realPath(r.rootUri.fsPath) === real)
 }
 
 /** For a worktree, the folder of the repository it belongs to. */
@@ -133,6 +142,15 @@ function enclosingRepository(repository: Repository, repositories: readonly Repo
 
 	// The one with the longest path is the closest, since they're all around the same folder.
 	return around.sort((a, b) => b.rootUri.fsPath.length - a.rootUri.fsPath.length)[0]
+}
+
+/** A path with its links resolved, or the path itself when it isn't there. */
+function realPath(folder: string): string {
+	try {
+		return realpathSync.native(folder)
+	} catch {
+		return folder
+	}
 }
 
 /** Whether a path is a folder or inside it. */
