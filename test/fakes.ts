@@ -6,6 +6,11 @@ import type { Branch, Change, Repository } from '../src/types/git.ts'
 // A branch's upstream, for a branch that's published.
 export const upstream = { remote: 'origin', name: 'main' }
 
+/** A submodule in `path`, which is inside its superproject's folder. */
+export function submodule(path: string): Repository {
+	return { rootUri: uri(path), kind: 'submodule', state: {} } as never
+}
+
 /** A URI with the `path` and `fsPath` the model reads, and `with` for making folders' URIs. */
 export function uri(path: string): vscode.Uri {
 	return {

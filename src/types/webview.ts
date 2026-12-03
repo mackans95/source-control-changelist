@@ -39,7 +39,7 @@ export interface VsCodeApi {
 	setState(state: WebviewState): void
 }
 
-/** Where a dragged repository lands: right before or after another repository and its worktrees. */
+/** Where a dragged repository lands: right before or after another one listed under the same repository, with the rows under it. */
 export interface DropTarget {
 	/** The other repository's root URI. */
 	readonly repository: string

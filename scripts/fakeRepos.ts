@@ -18,8 +18,25 @@ const remotes = join(root, 'remotes')
 // A workspace with each repository as its own folder.
 const workspaceFile = join(root, 'fake.code-workspace')
 // The workspace's folders. They aren't in alphabetical order, so the view shows whether it follows
-// them, and feature-x comes first, so it shows whether a worktree stays below its repository.
-const workspaceFolders = ['feature-x', 'web', 'mobile', 'api', 'tools', 'docs', 'infra', 'merging', 'scratch']
+// them, and feature-x comes first, so it shows whether a worktree stays below its repository. The
+// parts of platform are folders of their own, like in a multi-repo's workspace, with search before
+// billing. Its worktrees are folders too, so Git opens them in every version of VS Code.
+const workspaceFolders = [
+	'feature-x',
+	'web',
+	'mobile',
+	'api',
+	'tools',
+	'docs',
+	'infra',
+	'merging',
+	'scratch',
+	'platform',
+	'platform/services/search',
+	'platform/services/billing',
+	'platform/.claude/worktrees/platform-fix',
+	'platform/.claude/worktrees/billing-fix',
+]
 // The same author for every commit, whatever your Git config says.
 const env = {
 	...process.env,
@@ -170,5 +187,33 @@ try {
 } catch {
 	// Git fails the merge because of the conflict, which is what this repository is for.
 }
+
+// nested: platform, a multi-repo with search and billing cloned into its services/ folder, which its
+// .gitignore leaves out, and docs as a submodule in vendor/handbook. With changelist.nestRepositories
+// on, they're listed under platform. billing has a change, so the changes show it after platform.
+const platform = published('platform')
+writeFileSync(join(platform, '.gitignore'), 'services/\n.claude/\n')
+git('-C', platform, 'add', '.gitignore')
+git('-C', platform, 'commit', '-q', '-m', 'Leave out the services')
+published('platform/services/search')
+const billing = published('platform/services/billing')
+appendFileSync(join(billing, 'README.md'), 'invoices\n')
+git(
+	'-C',
+	platform,
+	'-c',
+	'protocol.file.allow=always',
+	'submodule',
+	'add',
+	resolve(remotes, 'docs.git'),
+	'vendor/handbook',
+)
+git('-C', platform, 'commit', '-q', '-m', 'Add the handbook')
+git('-C', platform, 'push', '-q')
+
+// A worktree of platform and one of billing, both in platform's .claude/worktrees/ like Claude Code
+// makes them, so they show that a worktree is listed under its own repository, not by its folder.
+git('-C', platform, 'worktree', 'add', '-q', '-b', 'fix/platform', resolve(platform, '.claude/worktrees/platform-fix'))
+git('-C', billing, 'worktree', 'add', '-q', '-b', 'fix/billing', resolve(platform, '.claude/worktrees/billing-fix'))
 
 console.log(`Made the fake repositories in ${resolve(repos)}`)

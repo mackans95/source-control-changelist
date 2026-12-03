@@ -4,4 +4,7 @@
 	--row-height: 22px;
 	/* How far each level of the tree is indented. */
 	--indent: 8px;
+	/* How far each level of the Repositories panel is indented: one repository icon and its margin, so a
+	   row's icon is under the name of the row it's listed under. */
+	--repository-indent: 22px;
 }

@@ -136,6 +136,8 @@ export interface SyncRepositoryItem {
 	readonly kind: RepositoryKind
 	/** For a worktree, the name of the repository it belongs to. */
 	readonly worktreeOf?: string
+	/** For a repository listed under the one whose folder it's in, that one's name. */
+	readonly insideOf?: string
 	/** The branch name, the short commit for a detached HEAD, or empty before the first commit. */
 	readonly branch: string
 	readonly state: SyncState
@@ -147,7 +149,10 @@ export interface SyncRepositoryItem {
 	readonly needsSync: boolean
 	/** Whether it has uncommitted changes, which puts a `*` after its name. */
 	readonly hasChanges: boolean
-	/** For a worktree, the id of the repository it belongs to, when that one is open too. */
+	/**
+	 * The id of the repository it's listed under, when that one is open too: a worktree's own
+	 * repository, or with `changelist.nestRepositories`, the repository whose folder it's in.
+	 */
 	readonly parentId?: string
 	/** The branch Checkout Default switches to, once it's been looked up. */
 	readonly defaultBranch?: string

@@ -13,11 +13,12 @@ export function buildUpdate(
 	repositories: readonly Repository[],
 	icons: IconResolver,
 	showingRepositories: boolean,
+	nest: boolean,
 ): ExtensionMessage {
 	return {
 		type: 'update',
 		repositories: changesRows(services, repositories, icons),
-		syncRepositories: showingRepositories ? repositoryRows(services, repositories) : undefined,
+		syncRepositories: showingRepositories ? repositoryRows(services, repositories, nest) : undefined,
 		autoFetch: vscode.workspace.getConfiguration('git').get<boolean | string>('autofetch', false) !== false,
 		fonts: icons.fonts(),
 		alwaysShowActions: vscode.workspace.getConfiguration('scm').get<boolean>('alwaysShowActions', false),
@@ -33,7 +34,8 @@ function changesRows(
 ): RepositoryItem[] {
 	const viewMode = vscode.workspace.getConfiguration('changelist').get<ViewMode>('viewMode', 'list')
 
-	// Filtered after sorting, so a worktree stays below its repository when both have changes.
+	// Filtered after sorting, so a worktree, or a repository nested under another one, stays below that
+	// one when both have changes.
 	return repositories
 		.filter(hasChanges)
 		.map(repository =>
@@ -43,13 +45,14 @@ function changesRows(
 		)
 }
 
-/** The Repositories panel's rows, for every repository. */
+/** The Repositories panel's rows, for every repository, each listed under its own with `nest`. */
 function repositoryRows(
 	{ defaultBranches, operations }: Services,
 	repositories: readonly Repository[],
+	nest: boolean,
 ): SyncRepositoryItem[] {
 	return repositories.map(repository => ({
-		...toSyncRepositoryItem(repository, repositories),
+		...toSyncRepositoryItem(repository, repositories, nest),
 		defaultBranch: defaultBranches.get(repository),
 		status: operations.get(repository),
 	}))

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Repositories inside another one, nested.** Turn on `changelist.nestRepositories` to list each repository under the open repository whose folder it's in, in the Repositories panel, like the parts of a multi-repo or a submodule. A repository's worktrees come first, then the repositories inside it, each with its own worktrees. A worktree stays under its own repository, also when its folder is inside another one's. Drag a repository with the rows under it, or among the ones under the same repository. The changes follow the same order without nesting.
+- **Fixed:** repositories in workspace folders inside another workspace folder, like a multi-repo's parts, were sorted by name instead of in the `.code-workspace` file's folder order.
+
 ## 0.4.0
 
 - **Select several rows** with `Ctrl`+click (`Cmd`+click on macOS), `Shift`+click, or `Shift` with the arrow keys, `Home` and `End`. A right-click menu or a hover button on a selected row stages, unstages, discards or moves all of them, and dragging one drags them all. _Discard_ asks once for all of them, _Move to Changelist..._ once per repository, and opening several files opens each in its own tab. `Escape` keeps only the focused row selected. The Repositories panel still selects one row at a time.
