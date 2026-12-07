@@ -5,7 +5,7 @@ import { STATUS_DECORATIONS } from '../constants/statusDecorations.ts'
 import { themeColor } from '../helpers/shared.ts'
 import { GROUP_LABELS, countChanges, hasChanges } from '../model/changes.ts'
 import { groupChanges, listsOf, splitStaged } from '../model/changelists.ts'
-import { mainRepository, mainRepositoryPath, repositoryName } from '../model/repositories.ts'
+import { mainRepositoryPath, parentRepository, repositoryName } from '../model/repositories.ts'
 import { needsSync, syncState } from '../model/sync.ts'
 import { buildTree, byPath } from '../model/tree.ts'
 import type {
@@ -70,9 +70,17 @@ export function toRepositoryItem(
 	}
 }
 
-/** A repository's row in the Repositories panel. A worktree's repository is looked for in `repositories`. */
-export function toSyncRepositoryItem(repository: Repository, repositories: readonly Repository[]): SyncRepositoryItem {
+/**
+ * A repository's row in the Repositories panel. The repository it's listed under, a worktree's own or
+ * with `nest` the one whose folder it's in, is looked for in `repositories`.
+ */
+export function toSyncRepositoryItem(
+	repository: Repository,
+	repositories: readonly Repository[],
+	nest = false,
+): SyncRepositoryItem {
 	const head = repository.state.HEAD
+	const parent = parentRepository(repository, repositories, nest)
 
 	return {
 		id: repository.rootUri.toString(),
@@ -80,13 +88,14 @@ export function toSyncRepositoryItem(repository: Repository, repositories: reado
 		path: repository.rootUri.fsPath,
 		kind: repositoryKind(repository),
 		worktreeOf: worktreeOf(repository),
+		insideOf: parent && repository.kind !== 'worktree' ? repositoryName(parent) : undefined,
 		branch: branchLabel(repository),
 		state: syncState(repository),
 		ahead: head?.ahead ?? 0,
 		behind: head?.behind ?? 0,
 		needsSync: needsSync(repository),
 		hasChanges: hasChanges(repository),
-		parentId: mainRepository(repository, repositories)?.rootUri.toString(),
+		parentId: parent?.rootUri.toString(),
 	}
 }
 

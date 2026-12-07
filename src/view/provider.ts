@@ -6,7 +6,7 @@ import { resolveTarget, resolveTargets } from './targets.ts'
 import { buildUpdate } from './update.ts'
 import { canDropChanges } from '../helpers/shared.ts'
 import { FileIcons } from '../icons/fileIcons.ts'
-import { mainRepository, moveInOrder, sortRepositories } from '../model/repositories.ts'
+import { mainRepository, moveInOrder, parentRepository, sortRepositories } from '../model/repositories.ts'
 import { needsSync } from '../model/sync.ts'
 import type { Node, Services } from '../types/extension.ts'
 import type { Repository } from '../types/git.ts'
@@ -16,7 +16,13 @@ import type { ActionTarget, ExtensionMessage, WebviewAction, WebviewMessage } fr
 const UPDATE_DELAY_MS = 100
 
 // The settings that change what the view shows.
-const VIEW_SETTINGS = ['changelist.viewMode', 'git.autofetch', 'scm.alwaysShowActions', 'workbench.hover.delay']
+const VIEW_SETTINGS = [
+	'changelist.viewMode',
+	'changelist.nestRepositories',
+	'git.autofetch',
+	'scm.alwaysShowActions',
+	'workbench.hover.delay',
+]
 
 /** The Changelist view's provider: the repositories that have changes, grouped like the Source Control view. */
 export class ChangelistWebviewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
@@ -111,6 +117,16 @@ export class ChangelistWebviewProvider implements vscode.WebviewViewProvider, vs
 	/** The rows a command on a row runs on: the selected rows when the row is one of them, or else the row alone. */
 	selectionFor(target: ActionTarget): readonly ActionTarget[] {
 		return selectedTargets(this.selection, target)
+	}
+
+	/** The last update the page was sent, for the integration tests. */
+	sentUpdate(): ExtensionMessage | undefined {
+		return this.lastUpdate === undefined ? undefined : (JSON.parse(this.lastUpdate) as ExtensionMessage)
+	}
+
+	/** Handles a message as if the page had sent it, for the integration tests. */
+	receive(message: WebviewMessage): Promise<void> {
+		return this.onDidReceiveMessage(message)
 	}
 
 	/** Stops listening to the repositories, the settings and the view. */
@@ -235,7 +251,8 @@ export class ChangelistWebviewProvider implements vscode.WebviewViewProvider, vs
 		if (!this.view || !this.ready) return
 
 		const icons = this.fileIcons.resolver(this.view.webview)
-		const message = buildUpdate(this.services, this.sortedRepositories(), icons, this.showingRepositories)
+		const nest = nestRepositories()
+		const message = buildUpdate(this.services, this.sortedRepositories(nest), icons, this.showingRepositories, nest)
 		// Git reports a change after every check, also when nothing changed, and drawing the rows again
 		// would end the hover under the mouse.
 		const json = JSON.stringify(message)
@@ -246,10 +263,13 @@ export class ChangelistWebviewProvider implements vscode.WebviewViewProvider, vs
 		this.postMessage(message)
 	}
 
-	/** Every open repository, in the user's order, or else in the workspace's folder order. */
-	private sortedRepositories(): Repository[] {
+	/**
+	 * Every open repository, in the user's order, or else in the workspace's folder order. With `nest`,
+	 * each one comes after the repository whose folder it's in.
+	 */
+	private sortedRepositories(nest: boolean): Repository[] {
 		const folders = vscode.workspace.workspaceFolders?.map(f => f.uri.fsPath) ?? []
-		return sortRepositories(this.services.git.repositories, folders, this.services.repositoryOrder.get())
+		return sortRepositories(this.services.git.repositories, folders, this.services.repositoryOrder.get(), nest)
 	}
 
 	/** Sends the page a message, once it's ready for one. */
@@ -290,10 +310,23 @@ export class ChangelistWebviewProvider implements vscode.WebviewViewProvider, vs
 		this.postUpdate()
 	}
 
-	/** Moves a repository right before or after another, and saves the order of the main repositories. */
+	/**
+	 * Moves a repository right before or after another one listed under the same repository, and saves
+	 * the order of every repository that isn't a worktree.
+	 */
 	private async moveRepository(repository: string, target: string, after: boolean): Promise<void> {
+		const nest = nestRepositories()
+		const all = this.sortedRepositories(nest)
+		const parentOf = (uri: string) => {
+			const found = all.find(r => r.rootUri.toString() === uri)
+			return found && parentRepository(found, all, nest)?.rootUri.toString()
+		}
+
+		// The page only drops a repository next to one listed under the same repository, but its rows can
+		// be out of date.
+		if (parentOf(repository) !== parentOf(target)) return
+
 		// Worktrees follow their repository, so they aren't in the order.
-		const all = this.sortedRepositories()
 		const current = all.filter(r => !mainRepository(r, all)).map(r => r.rootUri.toString())
 		const order = moveInOrder(current, repository, target, after)
 
@@ -339,6 +372,11 @@ export class ChangelistWebviewProvider implements vscode.WebviewViewProvider, vs
 /** Sets a context key for the `when` clauses in package.json. */
 async function setContext(key: string, value: boolean): Promise<void> {
 	await vscode.commands.executeCommand('setContext', key, value)
+}
+
+/** `changelist.nestRepositories`: whether a repository is listed under the one whose folder it's in. */
+function nestRepositories(): boolean {
+	return vscode.workspace.getConfiguration('changelist').get<boolean>('nestRepositories', false)
 }
 
 /** Turns on the Git extension's `git.autofetch`, for the Repositories panel's notice. */

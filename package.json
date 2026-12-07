@@ -803,6 +803,11 @@
           "type": "boolean",
           "default": true,
           "description": "Let a file's changes be in different changelists. New changes go to the active changelist, or to Changes when none is active, also in a file that's in another list. Turning it off moves each file's changes back to the file's own list."
+        },
+        "changelist.nestRepositories": {
+          "type": "boolean",
+          "default": false,
+          "description": "In the Repositories panel, list a repository that's inside another open repository's folder under that one, like the parts of a multi-repo or a submodule. Worktrees are listed under their own repository either way. The changes follow the same order, without nesting."
         }
       }
     }

@@ -36,6 +36,7 @@ describe('toSyncRepositoryItem', () => {
 			path: '/code/api',
 			kind: 'repository',
 			worktreeOf: undefined,
+			insideOf: undefined,
 			branch: 'main',
 			state: 'diverged',
 			ahead: 2,
@@ -77,6 +78,15 @@ describe('toSyncRepositoryItem', () => {
 		assert.equal(item.worktreeOf, 'api')
 		assert.equal(item.parentId, 'file:///code/api')
 		assert.equal(toSyncRepositoryItem(repository, [repository]).parentId, undefined)
+		assert.equal(toSyncRepositoryItem(repository, [onBranch(undefined), repository], true).insideOf, undefined)
+	})
+	test('knows the repository whose folder a repository is in, with nesting on', () => {
+		const code = { rootUri: uri('/code'), state: {} } as never as Repository
+		const api = onBranch(undefined)
+		const nested = toSyncRepositoryItem(api, [code, api], true)
+		assert.equal(nested.parentId, 'file:///code')
+		assert.equal(nested.insideOf, 'code')
+		assert.equal(toSyncRepositoryItem(api, [code, api]).parentId, undefined)
 	})
 })
 

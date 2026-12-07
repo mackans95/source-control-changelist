@@ -1,24 +1,35 @@
-// Repositories' names, the repository a worktree belongs to, and the order the view lists them in.
+// Repositories' names, the repository a worktree belongs to, the one a repository is listed under,
+// and the order the view lists them in.
+import { realpathSync } from 'fs'
 import * as path from 'path'
 import type { Repository } from '../types/git.ts'
 
 /**
  * Repositories in the order the user dragged them into, or else in the workspace's folder order and
- * by name. Each worktree comes right after its repository.
+ * by name. Each repository is followed by its worktrees, and with `nest` by the repositories inside
+ * its folder after those, each with its own worktrees and repositories.
  */
 export function sortRepositories(
 	repositories: readonly Repository[],
 	folders: readonly string[] = [],
 	order: readonly string[] = [],
+	nest = false,
 ): Repository[] {
-	const mainOf = (repository: Repository) => mainRepository(repository, repositories)
+	const parents = new Map(repositories.map(r => [r, parentRepository(r, repositories, nest)] as const))
 	const byFolder = (a: Repository, b: Repository) => folderIndex(a, folders) - folderIndex(b, folders) || byName(a, b)
-	const worktreesOf = (main: Repository) => repositories.filter(r => mainOf(r) === main).sort(byName)
+	const under = (parent: Repository | undefined) => repositories.filter(r => parents.get(r) === parent)
+
+	// Its worktrees come first, since they're the same repository, and then the repositories inside it.
+	const withRowsUnder = (repository: Repository): Repository[] => {
+		const below = under(repository)
+		const worktrees = below.filter(r => r.kind === 'worktree').sort(byName)
+		const nested = applyOrder(below.filter(r => r.kind !== 'worktree').sort(byFolder), order)
+
+		return [repository, ...worktrees, ...nested.flatMap(withRowsUnder)]
+	}
 
 	// A worktree whose repository isn't open is sorted like any other repository.
-	const mains = applyOrder(repositories.filter(r => !mainOf(r)).sort(byFolder), order)
-
-	return mains.flatMap(main => [main, ...worktreesOf(main)])
+	return applyOrder(under(undefined).sort(byFolder), order).flatMap(withRowsUnder)
 }
 
 /** An order of root URIs with `uri` moved right before or after `target`. */
@@ -43,10 +54,34 @@ export function byName(a: Repository, b: Repository): number {
 	return repositoryName(a).localeCompare(repositoryName(b))
 }
 
+/**
+ * The repository a repository is listed under. For a worktree, it's the repository the worktree
+ * belongs to, wherever its folder is. With `nest`, for any other repository, it's the closest one
+ * whose folder it's inside. Only an open one, and never a worktree.
+ */
+export function parentRepository(
+	repository: Repository,
+	repositories: readonly Repository[],
+	nest: boolean,
+): Repository | undefined {
+	// A worktree in another repository's folder, like .claude/worktrees/, is still its own repository's.
+	if (repository.kind === 'worktree') return mainRepository(repository, repositories)
+
+	return nest ? enclosingRepository(repository, repositories) : undefined
+}
+
 /** For a worktree, the repository it belongs to, when that one is open too. */
 export function mainRepository(repository: Repository, repositories: readonly Repository[]): Repository | undefined {
 	const mainPath = mainRepositoryPath(repository)
-	return mainPath === undefined ? undefined : repositories.find(r => r.rootUri.fsPath === mainPath)
+
+	if (mainPath === undefined) return undefined
+
+	// Git lists worktrees by their real path, but the Git extension keeps a repository's path as it was
+	// opened, which can go through a link, like macOS's /var to /private/var.
+	const exact = repositories.find(r => r.rootUri.fsPath === mainPath)
+	const real = realPath(mainPath)
+
+	return exact ?? repositories.find(r => realPath(r.rootUri.fsPath) === real)
 }
 
 /** For a worktree, the folder of the repository it belongs to. */
@@ -57,12 +92,31 @@ export function mainRepositoryPath(repository: Repository): string | undefined {
 	return repository.state.worktrees?.find(w => w.main)?.path
 }
 
-/** The index of the workspace folder the repository is in, or that's inside it, or else after them all. */
+/**
+ * The index of the workspace folder the repository is listed by: the folder that is the repository,
+ * or else the first folder inside it, or else the closest folder around it. Without any, it's after
+ * them all.
+ */
 export function folderIndex(repository: Repository, folders: readonly string[]): number {
 	const root = repository.rootUri.fsPath
-	const index = folders.findIndex(folder => isInside(root, folder) || isInside(folder, root))
+	const own = folders.indexOf(root)
 
-	return index === -1 ? folders.length : index
+	if (own !== -1) return own
+
+	// A folder that's part of the repository, like its src/.
+	const inside = folders.findIndex(folder => isInside(folder, root))
+
+	if (inside !== -1) return inside
+
+	// The closest folder around it, which is the longest, since they're all around the same folder. A
+	// multi-repo's parts are inside its own folder too, and are listed by their own folders above.
+	const around = folders.reduce(
+		(closest, folder, index) =>
+			isInside(root, folder) && (closest === -1 || folder.length > folders[closest].length) ? index : closest,
+		-1,
+	)
+
+	return around === -1 ? folders.length : around
 }
 
 /** Sorted repositories put in a saved order of root URIs. */
@@ -77,6 +131,26 @@ export function applyOrder(sorted: readonly Repository[], order: readonly string
 	})
 
 	return ordered
+}
+
+/** The open repository closest around a repository's folder, other than a worktree. */
+function enclosingRepository(repository: Repository, repositories: readonly Repository[]): Repository | undefined {
+	const root = repository.rootUri.fsPath
+	const around = repositories.filter(
+		r => r.kind !== 'worktree' && r.rootUri.fsPath !== root && isInside(root, r.rootUri.fsPath),
+	)
+
+	// The one with the longest path is the closest, since they're all around the same folder.
+	return around.sort((a, b) => b.rootUri.fsPath.length - a.rootUri.fsPath.length)[0]
+}
+
+/** A path with its links resolved, or the path itself when it isn't there. */
+function realPath(folder: string): string {
+	try {
+		return realpathSync.native(folder)
+	} catch {
+		return folder
+	}
 }
 
 /** Whether a path is a folder or inside it. */

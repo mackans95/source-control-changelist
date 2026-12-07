@@ -1,5 +1,6 @@
 // The Repositories panel's rows: every repository with its branch, how far it is from its upstream,
-// its sync button, and how Fetch All, Pull All or Checkout Default went. Worktrees fold under theirs.
+// its sync button, and how Fetch All, Pull All or Checkout Default went. Worktrees, and with
+// changelist.nestRepositories the repositories inside another one's folder, fold under it.
 import { addTwistie, branchButton, createRow, repositoryIcon, repositoryTooltip, textButton } from './common.ts'
 import { themeColor } from '#helpers/shared.ts'
 import { post, run } from '#webview/api.ts'
@@ -25,18 +26,10 @@ const STATUS_ICONS: Record<OperationState, StatusIcon> = {
 	skipped: { icon: 'circle-slash', color: 'descriptionForeground' },
 }
 
-/** The panel's rows, one per repository, without the worktrees of a folded repository. */
+/** The panel's rows: the repositories at the top, each with the rows under it while it's expanded. */
 export function renderSyncRepositories(rows: HTMLElement[], repositories: readonly SyncRepositoryItem[]): void {
-	const folded = new Set<string>()
-
-	for (const repository of repositories) {
-		if (repository.parentId && folded.has(repository.parentId)) continue
-
-		const worktrees = repositories.filter(r => r.parentId === repository.id).length
-
-		if (!renderSyncRepository(rows, repository, worktrees)) {
-			folded.add(repository.id)
-		}
+	for (const repository of repositories.filter(r => r.parentId === undefined)) {
+		renderSyncTree(rows, repositories, repository, 1)
 	}
 }
 
@@ -54,15 +47,37 @@ export function autoFetchNotice(): HTMLElement {
 	return notice
 }
 
-/** A repository's row, with an arrow that folds its worktrees. Returns whether they're shown. */
-function renderSyncRepository(rows: HTMLElement[], repository: SyncRepositoryItem, worktrees: number): boolean {
+/** A repository's row and, while it's expanded, its worktrees and the repositories inside it, a level in. */
+function renderSyncTree(
+	rows: HTMLElement[],
+	repositories: readonly SyncRepositoryItem[],
+	repository: SyncRepositoryItem,
+	level: number,
+): void {
+	// In the extension's order: its worktrees first, then the repositories inside it.
+	const children = repositories.filter(r => r.parentId === repository.id)
+
+	if (renderSyncRepository(rows, repository, children, level)) {
+		for (const child of children) {
+			renderSyncTree(rows, repositories, child, level + 1)
+		}
+	}
+}
+
+/** A repository's row, with an arrow that folds the rows under it. Returns whether they're shown. */
+function renderSyncRepository(
+	rows: HTMLElement[],
+	repository: SyncRepositoryItem,
+	children: readonly SyncRepositoryItem[],
+	level: number,
+): boolean {
 	const target: ActionTarget = { repository: repository.id }
 	const sync = SYNC_BUTTONS[repository.state]
-	const row = createSyncRow(rows, repository, () => run(sync?.action ?? 'checkout', target))
-	// A click folds the worktrees, and Enter still runs the button.
-	const expanded = worktrees > 0 ? addTwistie(row, rowId(repository.id)) : true
+	const row = createSyncRow(rows, repository, level, () => run(sync?.action ?? 'checkout', target))
+	// A click folds the rows under it, and Enter still runs the button.
+	const expanded = children.length > 0 ? addTwistie(row, rowId(repository.id)) : true
 
-	if (worktrees === 0) {
+	if (children.length === 0) {
 		row.append(span('twistie'))
 	}
 
@@ -72,8 +87,8 @@ function renderSyncRepository(rows: HTMLElement[], repository: SyncRepositoryIte
 		toolbar.append(branchButton(repository.branch, target, repository.defaultBranch))
 	}
 
-	// Folded worktrees are counted after the name, so they aren't forgotten.
-	const folded = expanded ? [] : [span('description', worktrees === 1 ? '1 worktree' : `${worktrees} worktrees`)]
+	// What's folded is counted after the name, so it isn't forgotten.
+	const folded = expanded ? [] : [span('description', foldedCount(children))]
 	// A worktree's name starts with `wt:`, so it can't be mistaken for a repository of its own.
 	const prefix = repository.kind === 'worktree' ? [span('worktree-prefix', 'wt:')] : []
 
@@ -104,8 +119,12 @@ function renderSyncRepository(rows: HTMLElement[], repository: SyncRepositoryIte
 }
 
 /** A repository's row, which looks and shrinks like a repository's row in the changes. */
-function createSyncRow(rows: HTMLElement[], repository: SyncRepositoryItem, onActivate: () => void): HTMLDivElement {
-	const level = repository.parentId ? 2 : 1
+function createSyncRow(
+	rows: HTMLElement[],
+	repository: SyncRepositoryItem,
+	level: number,
+	onActivate: () => void,
+): HTMLDivElement {
 	const parentId = repository.parentId && rowId(repository.parentId)
 	const row = createRow(
 		rows,
@@ -116,14 +135,22 @@ function createSyncRow(rows: HTMLElement[], repository: SyncRepositoryItem, onAc
 		parentId,
 		onActivate,
 	)
+	// A worktree moves with its repository. Any other repository is dragged on its own, with the rows
+	// under it, among the ones listed under the same repository: its `data-parent`, empty at the top.
+	const worktree = repository.kind === 'worktree' && repository.parentId !== undefined
+	row.dataset.repository = worktree ? repository.parentId : repository.id
+	row.draggable = !worktree
 
-	// A worktree moves with its repository, and only a repository that isn't a worktree can be dragged.
-	row.dataset.repository = repository.parentId ?? repository.id
-	row.draggable = repository.parentId === undefined
+	if (!worktree) {
+		row.dataset.parent = repository.parentId ?? ''
+	}
+
 	row.classList.add('repository')
 	row.classList.toggle('needs-sync', repository.needsSync)
 	row.classList.toggle('nested', repository.parentId !== undefined)
-	row.dataset.tooltip = repositoryTooltip(repository)
+	row.dataset.tooltip = repository.insideOf
+		? `${repository.path} • Inside ${repository.insideOf}`
+		: repositoryTooltip(repository)
 
 	return row
 }
@@ -182,4 +209,19 @@ function statusIcon(repository: SyncRepositoryItem): HTMLSpanElement | undefined
 	element.style.setProperty('color', themeColor(color))
 	element.dataset.tooltip = repository.status.message
 	return element
+}
+
+/** What's folded under a repository, like `1 worktree, 2 repositories`. Submodules count as repositories. */
+function foldedCount(children: readonly SyncRepositoryItem[]): string {
+	const worktrees = children.filter(child => child.kind === 'worktree').length
+	const repositories = children.length - worktrees
+
+	return [counted(worktrees, 'worktree', 'worktrees'), counted(repositories, 'repository', 'repositories')]
+		.filter(text => text !== '')
+		.join(', ')
+}
+
+/** A count with its noun, like `1 worktree` or `3 worktrees`, or '' for none. */
+function counted(count: number, one: string, many: string): string {
+	return count === 0 ? '' : `${count} ${count === 1 ? one : many}`
 }

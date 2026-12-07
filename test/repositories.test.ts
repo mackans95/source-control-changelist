@@ -1,16 +1,21 @@
 import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, test } from 'node:test'
-import { onBranch, repository, worktree } from './fakes.ts'
+import { onBranch, repository, submodule, worktree } from './fakes.ts'
 import {
 	applyOrder,
 	byName,
 	folderIndex,
+	mainRepository,
 	mainRepositoryPath,
 	moveInOrder,
+	parentRepository,
 	repositoryName,
 	sortRepositories,
-} from '../src/model/repositories.ts'
-import type { Repository } from '../src/types/git.ts'
+} from '#model/repositories.ts'
+import type { Repository } from '#types/git.ts'
 
 describe('repositoryName and byName', () => {
 	test('names a repository after its folder', () => {
@@ -26,6 +31,23 @@ describe('mainRepositoryPath, folderIndex and sortRepositories', () => {
 	test('knows the repository a worktree belongs to', () => {
 		assert.equal(mainRepositoryPath(worktree('/code/feature-x', '/code/api')), '/code/api')
 		assert.equal(mainRepositoryPath(onBranch(undefined, '/code/api')), undefined)
+	})
+	test('finds the repository a worktree belongs to when its folder was opened through a link', () => {
+		// Git lists the worktree's repository by its real path, like /private/var for macOS's /var.
+		const folder = realpathSync(mkdtempSync(join(tmpdir(), 'main-')))
+		const link = `${folder}-link`
+
+		try {
+			mkdirSync(join(folder, 'api'))
+			symlinkSync(folder, link)
+			const api = onBranch(undefined, join(link, 'api'))
+			const featureX = worktree(join(link, 'feature-x'), join(folder, 'api'))
+
+			assert.equal(mainRepository(featureX, [api, featureX]), api)
+		} finally {
+			rmSync(link, { force: true })
+			rmSync(folder, { recursive: true, force: true })
+		}
 	})
 	test('puts each worktree right after its repository', () => {
 		const sorted = sortRepositories([
@@ -71,6 +93,20 @@ describe('mainRepositoryPath, folderIndex and sortRepositories', () => {
 		)
 		assert.deepEqual(sorted.map(repositoryName), ['web', 'api', 'feature-x'])
 	})
+	test('takes the folder that is the repository, or else one inside it, or else the closest one around it', () => {
+		const folders = ['/eco', '/eco/ada-ui', '/eco/ada-api', '/eco/ada-api/src/gen']
+		assert.equal(folderIndex(onBranch(undefined, '/eco'), folders), 0)
+		assert.equal(folderIndex(onBranch(undefined, '/eco/ada-api'), folders), 2)
+		assert.equal(folderIndex(onBranch(undefined, '/eco/ada-dev'), folders), 0)
+		assert.equal(folderIndex(onBranch(undefined, '/eco/ada-ui/libs/x'), folders), 1)
+	})
+	test("sorts the repositories in a repository's folder in the workspace's folder order", () => {
+		const sorted = sortRepositories(
+			[onBranch(undefined, '/eco/ada-api'), onBranch(undefined, '/eco/ada-ui'), onBranch(undefined, '/eco')],
+			['/eco', '/eco/ada-ui', '/eco/ada-api'],
+		)
+		assert.deepEqual(sorted.map(repositoryName), ['eco', 'ada-ui', 'ada-api'])
+	})
 })
 
 describe('applyOrder and moveInOrder', () => {
@@ -108,5 +144,81 @@ describe('applyOrder and moveInOrder', () => {
 		const featureX = worktree('/code/feature-x', '/code/api')
 		const sorted = sortRepositories([api, web, featureX], [], [web, api].map(uriOf))
 		assert.deepEqual(sorted.map(repositoryName), ['web', 'api', 'feature-x'])
+	})
+})
+
+describe('parentRepository and sortRepositories with nesting', () => {
+	const eco = onBranch(undefined, '/eco')
+	const api = onBranch(undefined, '/eco/ada-api')
+	const ui = onBranch(undefined, '/eco/ada-ui')
+	const dev = onBranch(undefined, '/eco/ada-dev')
+	const tools = onBranch(undefined, '/eco/ada-dev/tools')
+	// Both in eco's folder, like Claude Code's worktrees, but only ecoFix is eco's.
+	const ecoFix = worktree('/eco/.claude/worktrees/eco-fix', '/eco')
+	const apiFix = worktree('/eco/.claude/worktrees/api-fix', '/eco/ada-api')
+	const all = [tools, apiFix, ui, eco, dev, ecoFix, api]
+	const folders = ['/eco', '/eco/ada-ui', '/eco/ada-api']
+	const uriOf = (repository: Repository) => repository.rootUri.toString()
+
+	test('nests a repository under the closest open repository around its folder', () => {
+		assert.equal(parentRepository(api, all, true), eco)
+		assert.equal(parentRepository(tools, all, true), dev)
+		assert.equal(parentRepository(eco, all, true), undefined)
+	})
+	test('nests a submodule under its superproject', () => {
+		const lib = submodule('/eco/vendor/lib')
+		assert.equal(parentRepository(lib, [eco, lib], true), eco)
+	})
+	test('puts a worktree under its own repository, also when its folder is inside another one', () => {
+		assert.equal(parentRepository(apiFix, all, true), api)
+		assert.equal(parentRepository(ecoFix, all, true), eco)
+	})
+	test("leaves a worktree whose repository isn't open at the top, wherever its folder is", () => {
+		const webFix = worktree('/eco/.claude/worktrees/web-fix', '/code/web')
+		assert.equal(parentRepository(webFix, [...all, webFix], true), undefined)
+	})
+	test('never nests a repository under a worktree', () => {
+		const inside = onBranch(undefined, '/eco/.claude/worktrees/eco-fix/lib')
+		assert.equal(parentRepository(inside, [...all, inside], true), eco)
+	})
+	test("doesn't take a folder whose name only starts the same for one around it", () => {
+		const ecoTwo = onBranch(undefined, '/eco-2')
+		assert.equal(parentRepository(ecoTwo, [eco, ecoTwo], true), undefined)
+	})
+	test('nests only worktrees without the setting', () => {
+		assert.equal(parentRepository(api, all, false), undefined)
+		assert.equal(parentRepository(apiFix, all, false), api)
+	})
+	test('lists the worktrees first, then the repositories inside, each with its own', () => {
+		assert.deepEqual(sortRepositories(all, folders, [], true).map(repositoryName), [
+			'eco',
+			'eco-fix',
+			'ada-dev',
+			'tools',
+			'ada-ui',
+			'ada-api',
+			'api-fix',
+		])
+	})
+	test('keeps a flat list without the setting', () => {
+		assert.deepEqual(sortRepositories(all, folders, [], false).map(repositoryName), [
+			'ada-dev',
+			'eco',
+			'eco-fix',
+			'tools',
+			'ada-ui',
+			'ada-api',
+			'api-fix',
+		])
+	})
+	test('puts the repositories under each one in the saved order, and moves them with it', () => {
+		const web = onBranch(undefined, '/code/web')
+		const order = [web, ui, eco, api].map(uriOf)
+		assert.deepEqual(sortRepositories([eco, api, ui, web], [], order, true).map(repositoryName), [
+			'web',
+			'eco',
+			'ada-ui',
+			'ada-api',
+		])
 	})
 })
